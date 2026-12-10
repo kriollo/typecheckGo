@@ -418,6 +418,7 @@ func checkDirectory(templateTc *checker.TypeChecker, dir string, tsConfig *confi
 				if parseErr != nil {
 					// Report parse error as a type error
 					results <- []checker.TypeError{parseErrorToTypeError(path, parseErr)}
+					symbolPool.Put(st)
 					continue
 				}
 

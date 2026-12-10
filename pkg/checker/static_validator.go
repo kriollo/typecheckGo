@@ -207,6 +207,13 @@ func (smv *StaticMemberValidator) ValidateConstructorInstantiation(
 
 	// Check if trying to instantiate something that's not a class
 	if symbol.Type != symbols.ClassSymbol {
+		// Real declaration files describe constructors as variables/interfaces
+		// rather than classes. A constructor type (including inline `new`
+		// signatures) is sufficient to permit `new`.
+		if symbol.IsConstructor {
+			return
+		}
+
 		// Allow variables (like Promise, Error, etc.) which might be constructors
 		if symbol.Type == symbols.VariableSymbol {
 			if symbol.ResolvedType != nil {

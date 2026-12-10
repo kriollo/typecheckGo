@@ -11,7 +11,15 @@ import (
 )
 
 // ParseFile parses a TypeScript file and returns our AST representation
-func ParseFile(filename string) (*ast.File, error) {
+func ParseFile(filename string) (file *ast.File, err error) {
+	// A parser error in one source file must not abort an entire project check.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			file = nil
+			err = fmt.Errorf("parser panic in %s: %v", filename, recovered)
+		}
+	}()
+
 	// Read file content
 	content, err := os.ReadFile(filename)
 	if err != nil {
@@ -20,13 +28,22 @@ func ParseFile(filename string) (*ast.File, error) {
 
 	// For now, we'll use a simple recursive descent parser
 	// In a real implementation, you would integrate with oxc or swc parser
-	return parseTypeScript(string(content), filename)
+	file, err = parseTypeScript(string(content), filename)
+	return file, err
 }
 
 // ParseCode parses TypeScript code from a string and returns our AST representation
-func ParseCode(code, filename string) (*ast.File, error) {
+func ParseCode(code, filename string) (file *ast.File, err error) {
 	// Parse the code directly without reading from file
-	return parseTypeScript(code, filename)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			file = nil
+			err = fmt.Errorf("parser panic in %s: %v", filename, recovered)
+		}
+	}()
+
+	file, err = parseTypeScript(code, filename)
+	return file, err
 }
 
 // Simple TypeScript parser implementation
@@ -219,7 +236,16 @@ func (p *parser) parseStatement() (ast.Statement, error) {
 	}
 
 	if p.matchKeyword("import") {
-		return p.parseImportDeclaration()
+		// `import(...)` is a dynamic import expression, not a static import
+		// declaration. Fall through to expression-statement parsing.
+		saved := p.saveState()
+		p.advanceWord()
+		p.skipWhitespaceAndComments()
+		dynamicImport := p.match("(")
+		p.restoreState(saved)
+		if !dynamicImport {
+			return p.parseImportDeclaration()
+		}
 	}
 
 	if p.matchKeyword("export") {
@@ -1162,6 +1188,12 @@ func (p *parser) parseAssignmentExpression() (ast.Expression, error) {
 		op = "*="
 	} else if p.match("/=") {
 		op = "/="
+	} else if p.match("??=") {
+		op = "??="
+	} else if p.match("||=") {
+		op = "||="
+	} else if p.match("&&=") {
+		op = "&&="
 	} else if p.match("=") && !p.match("==") && !p.match("===") {
 		op = "="
 	}
@@ -1215,8 +1247,9 @@ func (p *parser) parseConditionalExpression() (ast.Expression, error) {
 		}, nil
 	}
 
-	// Check for ternary operator (but not optional chaining ?.)
-	if p.match("?") && p.peek(1) != "." {
+	// Check for ternary operator (but not optional chaining ?., nullish ??,
+	// or logical assignment ??=).
+	if p.match("?") && p.peek(1) != "." && p.peek(1) != "?" {
 		p.advance()
 		p.skipWhitespaceAndComments()
 
@@ -1278,11 +1311,11 @@ func (p *parser) parseBinaryExpression() (ast.Expression, error) {
 			op = "<="
 		} else if p.match(">=") {
 			op = ">="
-		} else if p.match("&&") {
+		} else if p.match("&&") && p.peekString(3) != "&&=" {
 			op = "&&"
-		} else if p.match("||") {
+		} else if p.match("||") && p.peekString(3) != "||=" {
 			op = "||"
-		} else if p.match("??") {
+		} else if p.match("??") && p.peekString(3) != "??=" {
 			op = "??"
 		} else if p.matchKeyword("in") {
 			op = "in"
@@ -1411,10 +1444,14 @@ func (p *parser) parseCallExpression() (ast.Expression, error) {
 			}
 		}
 
-		if p.match("(") {
-			// Call expression
+		optionalCall := p.peekString(3) == "?.("
+		if p.match("(") || optionalCall {
+			// Call expression, including optional calls: fn?.(args)
 			startPos := left.Pos()
-			p.advance()
+			if optionalCall {
+				p.advanceString(2) // consume '?.'
+			}
+			p.advance() // consume '('
 
 			var args []ast.Expression
 
@@ -1422,16 +1459,37 @@ func (p *parser) parseCallExpression() (ast.Expression, error) {
 			for !p.match(")") && !p.isAtEnd() && argIterations < maxParserIterations {
 				argIterations++
 				p.skipWhitespaceAndComments()
-				arg, err := p.parseExpression()
-				if err != nil {
-					return nil, err
+				if p.match("...") {
+					startPos := p.currentPos()
+					p.advanceString(3)
+					p.skipWhitespaceAndComments()
+					arg, err := p.parseExpression()
+					if err != nil {
+						return nil, err
+					}
+					args = append(args, &ast.SpreadElement{
+						Argument: arg,
+						Position: startPos,
+						EndPos:   p.currentPos(),
+					})
+				} else {
+					arg, err := p.parseExpression()
+					if err != nil {
+						return nil, err
+					}
+					if arg != nil {
+						args = append(args, arg)
+					}
 				}
-				args = append(args, arg)
 
 				p.skipWhitespaceAndComments()
 				if p.match(",") {
 					p.advance()
 					p.skipWhitespaceAndComments()
+					// Allow a trailing comma before ')'.
+					if p.match(")") {
+						break
+					}
 				}
 			}
 
@@ -1441,6 +1499,7 @@ func (p *parser) parseCallExpression() (ast.Expression, error) {
 				Callee:        left,
 				TypeArguments: typeArgs,
 				Arguments:     args,
+				Optional:      optionalCall,
 				Position:      startPos,
 				EndPos:        p.currentPos(),
 			}
@@ -1448,8 +1507,6 @@ func (p *parser) parseCallExpression() (ast.Expression, error) {
 			continue
 		}
 
-		// Check for optional call expression: ?.(args)
-		// TEMPORARILY DISABLED - causes panic, needs debugging
 		/*
 			if p.peekString(3) == "?.(" {
 				startPos := left.Pos()
@@ -1512,6 +1569,35 @@ func (p *parser) parseCallExpression() (ast.Expression, error) {
 				EndPos:        p.currentPos(),
 			}
 			// Continuar el loop
+			continue
+		}
+
+		if p.peekString(3) == "?.[" {
+			// Optional computed member after calls/members: obj.fn()?.[key]
+			startPos := left.Pos()
+			p.advanceString(2)
+			p.skipWhitespaceAndComments()
+			p.advance() // consume '['
+			p.skipWhitespaceAndComments()
+
+			prop, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			p.skipWhitespaceAndComments()
+			if !p.match("]") {
+				return nil, fmt.Errorf("expected ']' in computed member expression")
+			}
+			p.advance()
+
+			left = &ast.MemberExpression{
+				Object:   left,
+				Property: prop,
+				Computed: true,
+				Optional: true,
+				Position: startPos,
+				EndPos:   p.currentPos(),
+			}
 			continue
 		}
 
@@ -1617,6 +1703,42 @@ func (p *parser) parseMemberExpression() (ast.Expression, error) {
 	for iterations < maxParserIterations {
 		iterations++
 		p.skipWhitespaceAndComments()
+
+		// `fn?.(args)` is an optional call, not an optional property named
+		// `(`. Let parseCallExpression handle it.
+		if p.peekString(3) == "?.(" {
+			break
+		}
+
+		if p.peekString(3) == "?.[" {
+			// Optional computed member: obj?.[key]
+			startPos := left.Pos()
+			p.advanceString(2) // consume '?.'
+			p.skipWhitespaceAndComments()
+			p.advance() // consume '['
+			p.skipWhitespaceAndComments()
+
+			prop, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+
+			p.skipWhitespaceAndComments()
+			if !p.match("]") {
+				return nil, fmt.Errorf("expected ']' in computed member expression")
+			}
+			p.advance()
+
+			left = &ast.MemberExpression{
+				Object:   left,
+				Property: prop,
+				Computed: true,
+				Optional: true,
+				Position: startPos,
+				EndPos:   p.currentPos(),
+			}
+			continue
+		}
 
 		// Check for optional chaining ?. or regular .
 		isOptional := false
@@ -2322,7 +2444,9 @@ func (p *parser) parseIdentifierWithGenerics() (ast.Expression, error) {
 
 	name := p.advanceWord()
 
-	// Ultra-simple approach: just check if next character is '<' and skip until '>'
+	// Check if next character is '<' and skip until matching '>'. Arrow
+	// functions inside type arguments (`Map<K, (() => void)[]>`) contain `=>`;
+	// its `>` is not a closing type-argument bracket.
 	p.skipWhitespaceAndComments()
 	if p.match("<") {
 		p.advance() // consume '<'
@@ -2332,10 +2456,13 @@ func (p *parser) parseIdentifierWithGenerics() (ast.Expression, error) {
 				depth++
 				p.advance()
 			} else if p.match(">") {
-				depth--
+				isArrow := p.pos > 0 && p.source[p.pos-1] == '='
 				p.advance()
-				if depth == 0 {
-					break
+				if !isArrow {
+					depth--
+					if depth == 0 {
+						break
+					}
 				}
 			} else {
 				p.advance()
@@ -2501,9 +2628,17 @@ func (p *parser) parseParameterList() ([]*ast.Parameter, error) {
 			}
 		}
 
+		// Optional parameter marker: name?
+		optional := false
+		p.skipWhitespaceAndComments()
+		if p.match("?") {
+			optional = true
+			p.advance()
+			p.skipWhitespaceAndComments()
+		}
+
 		// Handle optional type annotation
 		var paramType ast.TypeNode
-		p.skipWhitespaceAndComments()
 		if p.match(":") {
 			p.advance() // consume ':'
 			p.skipWhitespaceAndComments()
@@ -2531,7 +2666,7 @@ func (p *parser) parseParameterList() ([]*ast.Parameter, error) {
 		param := &ast.Parameter{
 			ID:        id,
 			ParamType: paramType,
-			Optional:  defaultValue != nil,
+			Optional:  optional || defaultValue != nil,
 			Rest:      isRest,
 			Default:   defaultValue,
 			Position:  id.Pos(),
@@ -3260,8 +3395,10 @@ func (p *parser) advanceString(length int) {
 
 func (p *parser) advanceNumber() string {
 	var num strings.Builder
-	for !p.isAtEnd() && (isDigit(p.source[p.pos]) || p.source[p.pos] == '.') {
-		num.WriteByte(p.source[p.pos])
+	for !p.isAtEnd() && (isDigit(p.source[p.pos]) || p.source[p.pos] == '.' || p.source[p.pos] == '_') {
+		if p.source[p.pos] != '_' {
+			num.WriteByte(p.source[p.pos])
+		}
 		p.advance()
 	}
 
@@ -3480,6 +3617,7 @@ func (p *parser) parseTryStatement() (ast.Statement, error) {
 				p.skipWhitespaceAndComments()
 				if p.match(":") {
 					p.advance()
+					p.skipWhitespaceAndComments()
 					p.skipTypeAnnotation()
 				}
 
@@ -3694,13 +3832,25 @@ func (p *parser) parseObjectLiteral() (*ast.ObjectExpression, error) {
 			isGetter := false
 			isSetter := false
 			if p.matchKeyword("get") {
-				isGetter = true
+				saved := p.saveState()
 				p.advanceWord()
 				p.skipWhitespaceAndComments()
+				if p.match("<") || p.match("(") {
+					// `get(...)` / `get<T>(...)` are methods named get,
+					// not accessors named after another property.
+					p.restoreState(saved)
+				} else {
+					isGetter = true
+				}
 			} else if p.matchKeyword("set") {
-				isSetter = true
+				saved := p.saveState()
 				p.advanceWord()
 				p.skipWhitespaceAndComments()
+				if p.match("<") || p.match("(") {
+					p.restoreState(saved)
+				} else {
+					isSetter = true
+				}
 			}
 
 			// Regular property
@@ -3751,8 +3901,14 @@ func (p *parser) parseObjectLiteral() (*ast.ObjectExpression, error) {
 			p.skipWhitespaceAndComments()
 
 			// Check for method shorthand (ES6: method() {} or async method() {} instead of method: function() {})
-			// Also handles getters and setters
+			// Also handles getters and setters and generic methods: method<T = U>(...)
 			var value ast.Expression
+			if p.match("<") {
+				if _, err = p.parseTypeParameters(); err != nil {
+					return nil, err
+				}
+				p.skipWhitespaceAndComments()
+			}
 			if p.match("(") {
 				// Method shorthand: key() { body } or async key() { body }
 				// Or getter: get key() { body }
@@ -4125,6 +4281,17 @@ func (p *parser) parseArrowFunction() (*ast.ArrowFunctionExpression, error) {
 					p.skipWhitespaceAndComments()
 				}
 
+				// Default value for a destructured parameter, e.g.
+				// ({ a = 0 }: Options = {}).
+				if p.match("=") {
+					p.advance()
+					p.skipWhitespaceAndComments()
+					if _, err = p.parseAssignmentExpression(); err != nil {
+						return nil, err
+					}
+					p.skipWhitespaceAndComments()
+				}
+
 				// Create a parameter for each extracted name
 				if len(extractedNames) > 0 {
 					for _, name := range extractedNames {
@@ -4208,9 +4375,17 @@ func (p *parser) parseArrowFunction() (*ast.ArrowFunctionExpression, error) {
 				return nil, err
 			}
 
+			// Optional parameter marker: name?
+			optional := false
+			p.skipWhitespaceAndComments()
+			if p.match("?") {
+				optional = true
+				p.advance()
+				p.skipWhitespaceAndComments()
+			}
+
 			// Handle optional type annotation
 			var paramType ast.TypeNode
-			p.skipWhitespaceAndComments()
 			if p.match(":") {
 				p.advance() // consume ':'
 				p.skipWhitespaceAndComments()
@@ -4240,7 +4415,7 @@ func (p *parser) parseArrowFunction() (*ast.ArrowFunctionExpression, error) {
 			param := &ast.Parameter{
 				ID:        id,
 				ParamType: paramType,
-				Optional:  defaultValue != nil,
+				Optional:  optional || defaultValue != nil,
 				Rest:      isRest,
 				Default:   defaultValue,
 				Position:  id.Pos(),
@@ -4391,6 +4566,20 @@ func (p *parser) parseTypePrimaryNode() (ast.TypeNode, error) {
 		// Parse simple type reference (e.g., string, number, MyType)
 		typeName := p.advanceWord()
 
+		// Namespace-qualified type name: Intl.NumberFormatOptions,
+		// NodeJS.Timeout, Foo.Bar.Baz.
+		p.skipWhitespaceAndComments()
+		for p.match(".") {
+			p.advance()
+			p.skipWhitespaceAndComments()
+			qualifier, err := p.parseIdentifier()
+			if err != nil {
+				return nil, err
+			}
+			typeName += "." + qualifier.Name
+			p.skipWhitespaceAndComments()
+		}
+
 		// Special handling for 'infer' keyword
 		if typeName == "infer" {
 			p.skipWhitespaceAndComments()
@@ -4449,6 +4638,47 @@ func (p *parser) parseTypePrimaryNode() (ast.TypeNode, error) {
 }
 
 // parseTypeAnnotationPrimary parses a primary type (identifier, literal, etc.)
+// parseTypeQueryName parses only an entity name in `typeof X.Y.Z`; it must
+// not consume `>`/`?`/`|` as expression operators.
+func (p *parser) parseTypeQueryName() (ast.Expression, error) {
+	startPos := p.currentPos()
+	var left ast.Expression
+
+	if p.matchKeyword("this") {
+		p.advanceString(4)
+		left = &ast.ThisExpression{Position: startPos, EndPos: p.currentPos()}
+	} else {
+		if !p.matchIdentifier() {
+			return nil, fmt.Errorf("expected identifier after typeof at %s", p.currentPos())
+		}
+		id, err := p.parseIdentifier()
+		if err != nil {
+			return nil, err
+		}
+		left = id
+	}
+
+	p.skipWhitespaceAndComments()
+	for p.match(".") {
+		p.advance()
+		p.skipWhitespaceAndComments()
+		prop, err := p.parseIdentifier()
+		if err != nil {
+			return nil, err
+		}
+		left = &ast.MemberExpression{
+			Object:   left,
+			Property: prop,
+			Computed: false,
+			Position: startPos,
+			EndPos:   p.currentPos(),
+		}
+		p.skipWhitespaceAndComments()
+	}
+
+	return left, nil
+}
+
 func (p *parser) parseTypeAnnotationPrimary() (ast.TypeNode, error) {
 	startPos := p.currentPos()
 
@@ -4702,8 +4932,7 @@ func (p *parser) parseTypeAnnotationPrimary() (ast.TypeNode, error) {
 		p.advanceWord() // consume typeof
 		p.skipWhitespaceAndComments()
 
-		// Parse the expression (usually an identifier or qualified name)
-		expr, err := p.parseExpression()
+		expr, err := p.parseTypeQueryName()
 		if err != nil {
 			return nil, err
 		}
@@ -4879,11 +5108,24 @@ func (p *parser) parseTypeAnnotationPrimary() (ast.TypeNode, error) {
 		p.advance()
 		p.skipWhitespaceAndComments()
 		var elements []ast.TypeNode
+		var optionalElements []bool
 		for !p.match("]") && !p.isAtEnd() {
 			if p.match("...") {
 				restStartPos := p.currentPos()
 				p.advanceString(3)
 				p.skipWhitespaceAndComments()
+				// Labeled rest tuple element: [...rest: T[]].
+				if p.matchIdentifier() {
+					saved := p.saveState()
+					p.advanceWord()
+					p.skipWhitespaceAndComments()
+					if p.match(":") {
+						p.advance()
+						p.skipWhitespaceAndComments()
+					} else {
+						p.restoreState(saved)
+					}
+				}
 				// Parse the array type after ...
 				elem, err := p.parseTypeAnnotationFull()
 				if err != nil {
@@ -4896,17 +5138,50 @@ func (p *parser) parseTypeAnnotationPrimary() (ast.TypeNode, error) {
 					EndPos:         elem.End(),
 				}
 				elements = append(elements, restElem)
+				optionalElements = append(optionalElements, false)
 			} else {
+				// Labeled tuple elements: [name: T], [name?: T]. Labels are
+				// documentation and don't change the element type.
+				labelOptional := false
+				if p.matchIdentifier() {
+					saved := p.saveState()
+					p.advanceWord()
+					p.skipWhitespaceAndComments()
+					if p.match("?") {
+						labelOptional = true
+						p.advance()
+						p.skipWhitespaceAndComments()
+					}
+					if p.match(":") {
+						p.advance()
+						p.skipWhitespaceAndComments()
+					} else {
+						labelOptional = false
+						p.restoreState(saved)
+					}
+				}
+
 				elem, err := p.parseTypeAnnotationFull()
 				if err != nil {
 					return nil, err
 				}
+				optional := labelOptional
+				p.skipWhitespaceAndComments()
+				if p.match("?") {
+					optional = true
+					p.advance()
+				}
 				elements = append(elements, elem)
+				optionalElements = append(optionalElements, optional)
 			}
 			p.skipWhitespaceAndComments()
 			if p.match(",") {
 				p.advance()
 				p.skipWhitespaceAndComments()
+				// Allow a trailing comma.
+				if p.match("]") {
+					break
+				}
 			}
 		}
 		if !p.match("]") {
@@ -4914,9 +5189,10 @@ func (p *parser) parseTypeAnnotationPrimary() (ast.TypeNode, error) {
 		}
 		p.advance()
 		return &ast.TupleType{
-			Elements: elements,
-			Position: startPos,
-			EndPos:   p.currentPos(),
+			Elements:         elements,
+			OptionalElements: optionalElements,
+			Position:         startPos,
+			EndPos:           p.currentPos(),
 		}, nil
 	}
 
@@ -5252,7 +5528,14 @@ func (p *parser) parseClassMember() (ast.ClassMember, error) {
 		kind = "constructor"
 	}
 
-	// Check if it's a method (has parentheses) or property
+	// Check if it's a method (has parentheses) or property. Class methods may
+	// declare type parameters: method<T extends U>(...)
+	if p.match("<") {
+		if _, err = p.parseTypeParameters(); err != nil {
+			return nil, err
+		}
+		p.skipWhitespaceAndComments()
+	}
 	if p.match("(") {
 		// It's a method
 		return p.parseMethodDefinition(memberName, accessModifier, isStatic, isAsync, isAbstract, kind, startPos)

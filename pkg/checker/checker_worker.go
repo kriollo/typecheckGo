@@ -33,6 +33,7 @@ func NewForWorker(resolver *modules.ModuleResolver, symbolTable *symbols.SymbolT
 		pkgTypeCache:       NewTypeCache(resolver.GetRootDir()),
 		loadStats:          NewLoadStats(),
 		loadedLibFiles:     make(map[string]bool),
+		lazyLibMap:         getCommonGlobalMap(),
 		profiler:           NewPerformanceProfiler(),
 		conversionStack:    make(map[ast.TypeNode]bool),
 	}

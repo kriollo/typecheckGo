@@ -538,6 +538,21 @@ func (tc *TypeChecker) checkAssignmentExpression(assign *ast.AssignmentExpressio
 			rightType = tc.inferencer.InferType(assign.Right)
 		}
 
+		// Re-infer array literals as tuples when the destination is a tuple.
+		if leftType.Kind == types.TupleType {
+			if arrayExpr, ok := assign.Right.(*ast.ArrayExpression); ok {
+				elementTypes := make([]*types.Type, len(arrayExpr.Elements))
+				for i, elem := range arrayExpr.Elements {
+					if elem == nil {
+						elementTypes[i] = types.Any
+					} else {
+						elementTypes[i] = tc.inferencer.InferType(elem)
+					}
+				}
+				rightType = &types.Type{Kind: types.TupleType, Types: elementTypes}
+			}
+		}
+
 		// Special case: Allow assigning to new or flexible properties on object literals
 		// This handles patterns like: const init = {}; init.body = data;
 		if _, ok := assign.Left.(*ast.MemberExpression); ok {
@@ -628,8 +643,9 @@ func (tc *TypeChecker) checkIdentifier(id *ast.Identifier, filename string) {
 	}
 
 	// Skip TypeScript keywords that are type-related and not runtime identifiers
-	// These keywords are used for type assertions, type guards, etc.
-	typeKeywords := []string{"as", "is", "keyof", "typeof", "infer", "readonly"}
+	// These keywords are used for type assertions, type guards, etc. `import`
+	// in a call expression is TypeScript's built-in dynamic import operator.
+	typeKeywords := []string{"as", "is", "keyof", "typeof", "infer", "readonly", "import"}
 	for _, keyword := range typeKeywords {
 		if id.Name == keyword {
 			return
@@ -1550,6 +1566,7 @@ func (tc *TypeChecker) CopyGlobalTypesFrom(source *TypeChecker) {
 	for path, loaded := range source.loadedLibFiles {
 		tc.loadedLibFiles[path] = loaded
 	}
+	tc.typescriptLibPath = source.typescriptLibPath
 }
 
 // Clear releases memory by clearing internal caches.
@@ -2067,6 +2084,31 @@ func normalizeLiteralValue(value interface{}) interface{} {
 }
 
 // isAssignableTo checks if sourceType can be assigned to targetType
+func (tc *TypeChecker) isTupleAssignable(sourceType, targetType *types.Type) bool {
+	if sourceType == nil || targetType == nil {
+		return false
+	}
+
+	sourceLen := len(sourceType.Types)
+	targetLen := len(targetType.Types)
+	if sourceLen > targetLen {
+		return false
+	}
+
+	for i := 0; i < sourceLen; i++ {
+		if !tc.isAssignableTo(sourceType.Types[i], targetType.Types[i]) {
+			return false
+		}
+	}
+	for i := sourceLen; i < targetLen; i++ {
+		if i >= len(targetType.OptionalElements) || !targetType.OptionalElements[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
 func (tc *TypeChecker) isAssignableTo(sourceType, targetType *types.Type) bool {
 	// Check cache first for performance
 	sourceHash := tc.exprCache.GetTypeHash(sourceType)
@@ -2234,17 +2276,10 @@ func (tc *TypeChecker) isAssignableToUncached(sourceType, targetType *types.Type
 		if sourceType.Kind == types.ObjectType {
 			return tc.isObjectAssignable(sourceType, targetType)
 		}
-		// Para tuplas, comparar elemento a elemento
+		// Para tuplas, comparar elemento a elemento. Elementos opcionales
+		// solo pueden omitirse al final de la tupla.
 		if sourceType.Kind == types.TupleType {
-			if len(sourceType.Types) != len(targetType.Types) {
-				return false
-			}
-			for i := range sourceType.Types {
-				if !tc.isAssignableTo(sourceType.Types[i], targetType.Types[i]) {
-					return false
-				}
-			}
-			return true
+			return tc.isTupleAssignable(sourceType, targetType)
 		}
 		// For array types, check element type compatibility
 		if sourceType.Kind == types.ArrayType {
@@ -2544,6 +2579,11 @@ func (tc *TypeChecker) SetLibs(libs []string) {
 	tc.inferencer = types.NewTypeInferencer(tc.globalEnv)
 	tc.inferencer.SetTypeCache(tc.typeCache)
 	tc.inferencer.SetVarTypeCache(tc.varTypeCache)
+	if tc.loadedLibFiles == nil {
+		tc.loadedLibFiles = make(map[string]bool)
+	} else {
+		clear(tc.loadedLibFiles)
+	}
 
 	// Load TypeScript lib files (lib.dom.d.ts, lib.es2020.d.ts, etc.)
 	startTime := time.Now()
@@ -2696,8 +2736,15 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 		elementTypes := make([]*types.Type, len(t.Elements))
 		for i, elem := range t.Elements {
 			elementTypes[i] = tc.convertTypeNode(elem)
+			if i < len(t.OptionalElements) && t.OptionalElements[i] && elementTypes[i] != nil {
+				elementTypes[i] = types.NewUnionType([]*types.Type{elementTypes[i], types.Undefined})
+			}
 		}
-		return &types.Type{Kind: types.TupleType, Types: elementTypes}
+		return &types.Type{
+			Kind:             types.TupleType,
+			Types:            elementTypes,
+			OptionalElements: append([]bool(nil), t.OptionalElements...),
+		}
 	case *ast.MappedType:
 		constraint := tc.convertTypeNode(t.Constraint)
 		mapped := tc.convertTypeNode(t.MappedType)
@@ -3062,9 +3109,7 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 					if aliasDecl, ok := symbol.Node.(*ast.TypeAliasDeclaration); ok {
 						// Resolve lazily - this handles cases like 'typeof' where the type
 						// depends on variables that might not have been checked during the first pass
-						fmt.Printf("DEBUG: Resolving type alias '%s', TypeAnnotation=%T\n", t.Name, aliasDecl.TypeAnnotation)
 						resolvedType := tc.convertTypeNode(aliasDecl.TypeAnnotation)
-						fmt.Printf("DEBUG: Type alias '%s' resolved to Kind=%s\n", t.Name, resolvedType.Kind)
 						if debugParserEnabled {
 							fmt.Fprintf(os.Stderr, "DEBUG: Resolved type alias '%s': Kind=%v, Name=%s, Properties=%d\n",
 								t.Name, resolvedType.Kind, resolvedType.Name, len(resolvedType.Properties))
@@ -3734,7 +3779,11 @@ func (tc *TypeChecker) substituteType(t *types.Type, substitutions map[string]*t
 				newElements = append(newElements, tc.substituteType(elem, substitutions))
 			}
 		}
-		return &types.Type{Kind: types.TupleType, Types: newElements}
+		return &types.Type{
+			Kind:             types.TupleType,
+			Types:            newElements,
+			OptionalElements: append([]bool(nil), t.OptionalElements...),
+		}
 	case types.RestType:
 		return types.NewRestType(tc.substituteType(t.ElementType, substitutions))
 	case types.IndexedAccessType:

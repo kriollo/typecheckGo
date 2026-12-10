@@ -147,9 +147,10 @@ func LoadTSConfig(path string) (*TSConfig, error) {
 		return nil, fmt.Errorf("failed to read tsconfig.json: %w", err)
 	}
 
-	// Parse JSON
+	// Parse JSONC. TypeScript accepts comments and trailing commas in
+	// tsconfig.json, which are common in real projects.
 	var config TSConfig
-	if err := json.Unmarshal(data, &config); err != nil {
+	if err := json.Unmarshal(stripJSONC(data), &config); err != nil {
 		return nil, fmt.Errorf("failed to parse tsconfig.json: %w", err)
 	}
 

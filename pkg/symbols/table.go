@@ -18,6 +18,7 @@ type Symbol struct {
 	DeclSpan     ast.Position
 	Hoisted      bool
 	IsFunction   bool
+	IsConstructor bool
 	Params       []string
 	FromDTS      bool // True if this symbol was loaded from a .d.ts file
 	ResolvedType *types.Type

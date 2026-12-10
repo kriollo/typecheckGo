@@ -10,8 +10,10 @@ func (p *parser) parseReturnTypeAnnotation() (ast.TypeNode, error) {
 	// Save position in case we need to backtrack
 	startPos := p.currentPos()
 
-	// Check if the next token is '{' - if so, there's no return type
-	if p.match("{") || p.match(";") {
+	// An explicitly supplied return type begins after ':'. A leading '{' is
+	// therefore an object type, not the function body. Only ';' means there is
+	// no return type.
+	if p.match(";") {
 		return nil, nil
 	}
 

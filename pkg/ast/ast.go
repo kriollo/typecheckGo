@@ -476,8 +476,11 @@ func (i *IntersectionType) typeNode()     {}
 
 type TupleType struct {
 	Elements []TypeNode
-	Position Position
-	EndPos   Position
+	// OptionalElements marks trailing elements which may be omitted, e.g.
+	// [string, string?]. Nil/false means every element is required.
+	OptionalElements []bool
+	Position         Position
+	EndPos           Position
 }
 
 func (t *TupleType) Type() string  { return "TupleType" }

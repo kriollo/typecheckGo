@@ -11,9 +11,17 @@ import (
 // This is a wrapper around the original loadTypeScriptLibs that adds snapshot support
 func (tc *TypeChecker) LoadTypeScriptLibsWithSnapshot(libs []string) {
 	// Start profiling if enabled
-	if tc.profiler.IsEnabled() {
+	if tc.profiler != nil && tc.profiler.IsEnabled() {
 		tc.profiler.StartPhase("TypeScript Libs Loading")
 		defer tc.profiler.EndPhase("TypeScript Libs Loading")
+	}
+
+	// Load the actual TypeScript standard libraries. Snapshots made by the old
+	// permissive scanner can contain stripped symbols, so bypass them. Set
+	// TSCHECK_LEGACY_LIBS=1 to explicitly use the historical loader.
+	if os.Getenv("TSCHECK_LEGACY_LIBS") != "1" {
+		tc.loadRealTypeScriptLibs(libs)
+		return
 	}
 
 	// Get root directory

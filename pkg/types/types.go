@@ -108,6 +108,7 @@ type Type struct {
 	TypeParameters []*Type     // Para funciones genéricas y clases
 	ReturnType     *Type       // Para funciones
 	Types          []*Type     // Para unions/intersections
+	OptionalElements []bool    // Para elementos opcionales en tuplas
 	Value          interface{} // Para literal types
 	CallSignatures []*Type     // Para interfaces con call signatures
 	IsFunction     bool        // Indica si el tipo es una función callable
