@@ -2,16 +2,11 @@ package symbols
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"tstypechecker/pkg/ast"
 	"tstypechecker/pkg/types"
 )
-
-// Cache DEBUG_PARSER environment variable to avoid expensive os.Getenv calls
-// This was consuming 84% of CPU time according to profiling
-var debugParserEnabled = os.Getenv("DEBUG_PARSER") == "1"
 
 // Binder visits AST nodes and builds the symbol table
 type Binder struct {
@@ -339,8 +334,7 @@ func (b *Binder) bindExpression(expr ast.Expression) {
 		b.bindExpression(e.Expression)
 		return
 	default:
-		// Unknown expression type
-		fmt.Printf("Warning: Unknown expression type: %T\n", expr)
+		// Unknown expression type - tolerated (it may be a newer syntax construct).
 	}
 }
 
@@ -750,20 +744,6 @@ func (b *Binder) bindSetupArrowFunction(arrow *ast.ArrowFunctionExpression) {
 func (b *Binder) bindArrowFunction(arrow *ast.ArrowFunctionExpression) {
 	// Create a new scope for the arrow function
 	b.table.EnterScope(arrow)
-
-	// Debug logging
-	if debugParserEnabled {
-		debugFile, err := os.OpenFile("debug_scope.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err == nil {
-			if b.table.Current.Parent != nil {
-				for name := range b.table.Current.Parent.Symbols {
-					fmt.Fprintf(debugFile, "%s ", name)
-				}
-			}
-			fmt.Fprintf(debugFile, "\n")
-			debugFile.Close()
-		}
-	}
 
 	// Define parameters in the function scope
 	for _, param := range arrow.Params {

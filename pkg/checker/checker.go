@@ -490,8 +490,7 @@ func (tc *TypeChecker) checkExpression(expr ast.Expression, filename string) {
 				"TS2352", "error")
 		}
 	default:
-		// Unknown expression type - just a warning, don't block compilation
-		fmt.Fprintf(os.Stderr, "Warning: Unknown expression type: %T\n", expr)
+		// Unknown expression type - tolerated (it may be a newer syntax construct).
 	}
 }
 
@@ -634,16 +633,6 @@ func (tc *TypeChecker) checkSatisfiesExpression(satisfies *ast.SatisfiesExpressi
 }
 
 func (tc *TypeChecker) checkIdentifier(id *ast.Identifier, filename string) {
-	// Debug logging
-	if debugParserEnabled && id.Name == "emit" {
-		debugFile, err := os.OpenFile("debug_scope.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err == nil {
-			fmt.Fprintf(debugFile, "DEBUG: Checking identifier 'emit' at line %d, Current scope level: %d\n",
-				id.Pos().Line, tc.symbolTable.Current.Level)
-			debugFile.Close()
-		}
-	}
-
 	// Skip TypeScript keywords that are type-related and not runtime identifiers
 	// These keywords are used for type assertions, type guards, etc. `import`
 	// in a call expression is TypeScript's built-in dynamic import operator.
@@ -658,16 +647,6 @@ func (tc *TypeChecker) checkIdentifier(id *ast.Identifier, filename string) {
 	_, exists := tc.symbolTable.ResolveSymbol(id.Name)
 	if exists {
 		return
-	}
-
-	// Debug: log scope information for debugging
-	if debugParserEnabled {
-		var symbolNames []string
-		for name := range tc.symbolTable.Current.Symbols {
-			symbolNames = append(symbolNames, name)
-		}
-		fmt.Fprintf(os.Stderr, "DEBUG: Cannot find '%s', Current scope level: %d, symbols in current scope: %v\n",
-			id.Name, tc.symbolTable.Current.Level, symbolNames)
 	}
 
 	// Check if it's a global object or type
@@ -1895,20 +1874,12 @@ func (tc *TypeChecker) processImportWithModule(importDecl *ast.ImportDeclaration
 		if (symbol.Type == symbols.TypeAliasSymbol || symbol.Type == symbols.InterfaceSymbol) && symbol.Node != nil {
 			if symbol.ResolvedType != nil {
 				tc.typeAliasCache[name] = symbol.ResolvedType
-				if name == "actionsType" && debugParserEnabled {
-					fmt.Fprintf(os.Stderr, "DEBUG: Imported actionsType with pre-resolved type (StringIndexType=%v)\n",
-						symbol.ResolvedType.StringIndexType != nil)
-				}
 			} else {
 				if typeAliasDecl, ok := symbol.Node.(*ast.TypeAliasDeclaration); ok {
 					// Resolve the type annotation
 					resolvedType := tc.convertTypeNode(typeAliasDecl.TypeAnnotation)
 					// Cache the resolved type so it can be found when referenced
 					tc.typeAliasCache[name] = resolvedType
-					if name == "actionsType" && debugParserEnabled {
-						fmt.Fprintf(os.Stderr, "DEBUG: Resolved imported actionsType from AST (StringIndexType=%v)\n",
-							resolvedType.StringIndexType != nil)
-					}
 					if symbol.UpdateCache != nil {
 						symbol.UpdateCache(resolvedType)
 					}
@@ -2433,11 +2404,6 @@ func (tc *TypeChecker) isAssignableToUncached(sourceType, targetType *types.Type
 		}
 	}
 
-	if sourceType.Kind == types.LiteralType {
-		if sVal, ok := sourceType.Value.(string); ok && sVal == "pending" {
-			fmt.Printf("DEBUG: isAssignableTo returning false at end for pending\n")
-		}
-	}
 	return false
 }
 
@@ -3148,10 +3114,6 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 						// Resolve lazily - this handles cases like 'typeof' where the type
 						// depends on variables that might not have been checked during the first pass
 						resolvedType := tc.convertTypeNode(aliasDecl.TypeAnnotation)
-						if debugParserEnabled {
-							fmt.Fprintf(os.Stderr, "DEBUG: Resolved type alias '%s': Kind=%v, Name=%s, Properties=%d\n",
-								t.Name, resolvedType.Kind, resolvedType.Name, len(resolvedType.Properties))
-						}
 						return resolvedType
 					}
 				}
@@ -3203,25 +3165,15 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 
 		// Handle generic type alias instantiation (when TypeArguments are present)
 		if len(t.TypeArguments) > 0 {
-			if t.Name == "Exclude" {
-				fmt.Fprintf(os.Stderr, "DEBUG: resolving Exclude. TypeArgs=%d\n", len(t.TypeArguments))
-			}
 			if symbol, exists := tc.symbolTable.ResolveSymbol(t.Name); exists {
-				if t.Name == "Exclude" {
-					fmt.Fprintf(os.Stderr, "DEBUG: Exclude symbol found. Type=%v, Node=%v\n", symbol.Type, symbol.Node != nil)
-				}
 
 				if symbol.Type == symbols.TypeParameterSymbol {
 					return types.NewTypeParameter(t.Name, nil, nil)
 				}
 
-				// DEBUG: trace symbol type
 
 				if symbol.Type == symbols.TypeAliasSymbol {
 					if symbol.Node == nil {
-						if t.Name == "Exclude" {
-							fmt.Fprintf(os.Stderr, "DEBUG: Exclude symbol has no node\n")
-						}
 						return types.Any
 					}
 					aliasDecl := symbol.Node.(*ast.TypeAliasDeclaration)
@@ -3256,10 +3208,6 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 					tc.symbolTable.ExitScope()
 
 					resolvedType := tc.substituteType(annotationType, substitutions)
-					if debugParserEnabled {
-						fmt.Fprintf(os.Stderr, "DEBUG: Resolved type alias '%s': Kind=%v, Name=%s, Properties=%d\n",
-							t.Name, resolvedType.Kind, resolvedType.Name, len(resolvedType.Properties))
-					}
 
 					// Evaluate if it's a conditional type
 					if resolvedType.Kind == types.ConditionalType {
@@ -3348,9 +3296,6 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 						}
 					}
 
-					if t.Name == "StringMap" && debugParserEnabled {
-						fmt.Fprintf(os.Stderr, "DEBUG: Processing StringMap - StringIndexType: %v, Members: %d\n", stringIndexType != nil, len(interfaceDecl.Members))
-					}
 
 					objType := types.NewObjectType(t.Name, properties)
 					objType.CallSignatures = callSignatures
@@ -3402,9 +3347,6 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 		// For other type references without type arguments, check if it's an interface
 		// and convert its members (including call signatures)
 		if symbol, exists := tc.symbolTable.ResolveSymbol(t.Name); exists {
-			if t.Name == "StringMap" && debugParserEnabled {
-				fmt.Fprintf(os.Stderr, "DEBUG: Found StringMap symbol, type=%v, hasNode=%v\n", symbol.Type, symbol.Node != nil)
-			}
 			if symbol.Type == symbols.InterfaceSymbol {
 				if symbol.Node != nil {
 					if interfaceDecl, ok := symbol.Node.(*ast.InterfaceDeclaration); ok {
@@ -3599,30 +3541,18 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 		if ident, ok := t.ExprName.(*ast.Identifier); ok {
 			// First check if this is a variable/const declaration
 			if varType, ok := tc.varTypeCache[ident.Name]; ok && varType != nil {
-				if debugParserEnabled {
-					fmt.Fprintf(os.Stderr, "DEBUG: TypeQuery for '%s' resolved from varTypeCache: Kind=%v, Name=%s\n",
-						ident.Name, varType.Kind, varType.Name)
-				}
 				return varType
 			}
 
 			// Then check symbol table
 			if symbol, exists := tc.symbolTable.ResolveSymbol(ident.Name); exists {
 				if symbol.ResolvedType != nil {
-					if debugParserEnabled {
-						fmt.Fprintf(os.Stderr, "DEBUG: TypeQuery for '%s' resolved from symbol.ResolvedType: Kind=%v, Name=%s\n",
-							ident.Name, symbol.ResolvedType.Kind, symbol.ResolvedType.Name)
-					}
 					return symbol.ResolvedType
 				}
 			}
 		}
 		// Fallback: try to infer from the expression
 		inferredType := tc.inferencer.InferType(t.ExprName)
-		if debugParserEnabled {
-			fmt.Fprintf(os.Stderr, "DEBUG: TypeQuery fallback inference: Kind=%v, Name=%s\n",
-				inferredType.Kind, inferredType.Name)
-		}
 		return inferredType
 
 	case *ast.InferType:
@@ -3644,9 +3574,6 @@ func (tc *TypeChecker) evaluateConditionalType(condType *types.Type) *types.Type
 	if condType.InferredType != nil {
 		var inferredType *types.Type
 
-		if debugParserEnabled {
-			fmt.Fprintf(os.Stderr, "DEBUG evaluateConditional (old-style): CheckType.Kind=%v, InferredType.Name=%s\n", condType.CheckType.Kind, condType.InferredType.Name)
-		}
 
 		// Handle T extends (infer U)[]
 		if condType.CheckType.Kind == types.ArrayType {
@@ -3672,18 +3599,10 @@ func (tc *TypeChecker) evaluateConditionalType(condType *types.Type) *types.Type
 		inferInfos := tc.findInferTypes(condType.ExtendsType)
 
 		if len(inferInfos) > 0 {
-			if debugParserEnabled {
-				fmt.Fprintf(os.Stderr, "DEBUG evaluateConditional (new-style): CheckType.Kind=%v, Found %d infer types\n", condType.CheckType.Kind, len(inferInfos))
-			}
 
 			// Try to pattern-match CheckType against ExtendsType
 			substitutions := make(map[string]*types.Type)
 			if tc.matchTypePattern(condType.CheckType, condType.ExtendsType, substitutions) {
-				if debugParserEnabled {
-					for k, v := range substitutions {
-						fmt.Fprintf(os.Stderr, "DEBUG evaluateConditional: Inferred %s = %s\n", k, v.String())
-					}
-				}
 				return tc.substituteType(condType.TrueType, substitutions)
 			}
 			return condType.FalseType
@@ -3903,13 +3822,6 @@ func (tc *TypeChecker) substituteType(t *types.Type, substitutions map[string]*t
 		trueType := tc.substituteType(t.TrueType, substitutions)
 		falseType := tc.substituteType(t.FalseType, substitutions)
 
-		if debugParserEnabled {
-			if t.InferredType == nil {
-				fmt.Fprintf(os.Stderr, "DEBUG substituteType ConditionalType: CheckType.Kind=%v, InferredType=nil\\n", checkType.Kind)
-			} else {
-				fmt.Fprintf(os.Stderr, "DEBUG substituteType ConditionalType: CheckType.Kind=%v, InferredType.Kind=%v, InferredType.Name=%s\\n", checkType.Kind, t.InferredType.Kind, t.InferredType.Name)
-			}
-		}
 
 		if t.InferredType != nil {
 			// For infer types (old-style), evaluate now that checkType is substituted

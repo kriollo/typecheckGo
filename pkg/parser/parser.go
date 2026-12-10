@@ -61,11 +61,6 @@ func parseTypeScript(source, filename string) (*ast.File, error) {
 	// Pre-process compiler directives
 	p.extractCompilerDirectives()
 
-	// Debug: print processed source if DEBUG_PARSER is enabled
-	if debugParserEnabled {
-		fmt.Printf("=== Source after directive extraction ===\n%s\n=== End source ===\n", p.source)
-	}
-
 	return p.parseFile()
 }
 
@@ -74,10 +69,6 @@ const (
 	maxParserIterations = 100000
 	maxNestedDepth      = 1000
 )
-
-// Cache DEBUG_PARSER environment variable to avoid expensive os.Getenv calls
-// This was consuming 84% of CPU time according to profiling
-var debugParserEnabled = os.Getenv("DEBUG_PARSER") == "1"
 
 type parser struct {
 	source          string
@@ -100,7 +91,7 @@ func (p *parser) parseFile() (*ast.File, error) {
 	stuckCount := 0
 
 	for !p.isAtEnd() {
-		// DEBUGGING: Detect infinite loops
+		// Detect infinite loops
 		if p.pos == lastPos {
 			stuckCount++
 			if stuckCount > 3 {
@@ -2374,13 +2365,7 @@ func (p *parser) parsePrimaryExpression() (ast.Expression, error) {
 	// Boolean literal
 	if p.matchKeyword("true", "false") {
 		startPos := p.currentPos()
-		if debugParserEnabled {
-			fmt.Fprintf(os.Stderr, "DEBUG: Boolean found at pos=%d, line=%d, col=%d\n", p.pos, p.line, p.column)
-		}
 		valStr := p.advanceWord()
-		if debugParserEnabled {
-			fmt.Fprintf(os.Stderr, "DEBUG: After advanceWord pos=%d, line=%d, col=%d\n", p.pos, p.line, p.column)
-		}
 		// Convert string to bool
 		boolVal := valStr == "true"
 		return &ast.Literal{
@@ -3254,10 +3239,6 @@ func (p *parser) advance() string {
 		p.column++
 	}
 
-	if debugParserEnabled {
-		fmt.Fprintf(os.Stderr, "ADVANCE: char='%c' pos=%d col=%d\n", r, p.pos, p.column)
-	}
-
 	return string(r)
 }
 
@@ -3346,10 +3327,6 @@ func (p *parser) peekWord() string {
 
 	word := p.source[start:p.pos]
 	p.pos = start // Reset position
-
-	if debugParserEnabled {
-		fmt.Fprintf(os.Stderr, "PEEKWORD: start=%d restored=%d word='%s'\n", start, p.pos, word)
-	}
 
 	return word
 }
@@ -4537,10 +4514,6 @@ func (p *parser) parseTypePrimaryNode() (ast.TypeNode, error) {
 		iterations := 0
 		for depth > 0 && !p.isAtEnd() && iterations < maxParserIterations {
 			iterations++
-			ch := p.source[p.pos]
-			if debugParserEnabled {
-				fmt.Printf("parseTypePrimaryNode: pos=%d ch='%c' depth=%d\n", p.pos, ch, depth)
-			}
 			if p.match("{") {
 				depth++
 				p.advance()
@@ -4553,9 +4526,6 @@ func (p *parser) parseTypePrimaryNode() (ast.TypeNode, error) {
 			} else {
 				p.advance()
 			}
-		}
-		if debugParserEnabled {
-			fmt.Printf("parseTypePrimaryNode: DONE pos=%d\n", p.pos)
 		}
 		result = &ast.TypeReference{
 			Name:     "{ ... }", // Placeholder for object type

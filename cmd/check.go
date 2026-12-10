@@ -274,6 +274,11 @@ func checkMultiplePaths(paths []string) error {
 		return fmt.Errorf("type checking failed")
 	}
 
+	if outputFormat == "json" {
+		reportErrorsJSON(nil)
+		return nil
+	}
+
 	fmt.Printf("\n%s[Timing] Initialization: %dms | Type checking: %dms | Total: %dms%s\n",
 		colorGray, initDuration.Milliseconds(), checkDuration.Milliseconds(), totalDuration.Milliseconds(), colorReset)
 	fmt.Printf("%s✓%s Checked %d files. No errors found.\n", colorGreen, colorReset, len(filesToCheck))
@@ -349,6 +354,10 @@ func checkDirectory(templateTc *checker.TypeChecker, dir string, tsConfig *confi
 
 	filesChecked := len(files)
 	if filesChecked == 0 {
+		if outputFormat == "json" {
+			reportErrorsJSON(nil)
+			return nil
+		}
 		fmt.Printf("\n%s✓%s Checked 0 files. No TypeScript files found.\n", colorGreen, colorReset)
 		return nil
 	}
@@ -532,6 +541,10 @@ func checkFile(tc *checker.TypeChecker, filename string) error {
 	}
 
 	// Success message
+	if outputFormat == "json" {
+		reportErrorsJSON(nil)
+		return nil
+	}
 	relPath, err := filepath.Rel(".", filename)
 	if err != nil || relPath == "" {
 		relPath = filepath.Base(filename)
@@ -644,6 +657,10 @@ func checkCodeInput(code string, name string) error {
 	}
 
 	// Success message
+	if outputFormat == "json" {
+		reportErrorsJSON(nil)
+		return nil
+	}
 	fmt.Printf("%s✓%s %s %s(%dms)%s\n", colorGreen, colorReset, name, colorGray, elapsedMs, colorReset)
 	return nil
 }
@@ -767,6 +784,9 @@ const (
 )
 
 func renderErrorsJSON(errors []checker.TypeError) (string, error) {
+	if errors == nil {
+		errors = []checker.TypeError{}
+	}
 	rendered, err := json.MarshalIndent(errors, "", "  ")
 	if err != nil {
 		return "", err

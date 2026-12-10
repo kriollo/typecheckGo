@@ -9,6 +9,18 @@ import (
 	"tstypechecker/pkg/checker"
 )
 
+func TestRenderErrorsJSONRendersEmptyArrayForNoErrors(t *testing.T) {
+	for _, input := range [][]checker.TypeError{nil, {}} {
+		rendered, err := renderErrorsJSON(input)
+		if err != nil {
+			t.Fatalf("render empty JSON: %v", err)
+		}
+		if rendered != "[]" {
+			t.Fatalf("empty diagnostics should render as [] got: %q", rendered)
+		}
+	}
+}
+
 func TestRenderErrorsJSONProducesValidJSONForEscapes(t *testing.T) {
 	input := []checker.TypeError{{
 		File:     `C:\proyectos\versaBOT\src\ejemplo.ts`,

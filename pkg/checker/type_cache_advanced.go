@@ -3,6 +3,8 @@ package checker
 import (
 	"crypto/sha256"
 	"fmt"
+	"io"
+	"sort"
 	"sync"
 
 	"tstypechecker/pkg/types"
@@ -87,64 +89,54 @@ func (tec *TypeExpressionCache) GetTypeHash(t *types.Type) string {
 	return hash
 }
 
-// computeTypeHash computes a hash for a type based on its structure
+// computeTypeHash computes a hash for a type based on its full structure.
+// Every distinct structure must hash differently: the hash keys the assignability cache.
 func computeTypeHash(t *types.Type) string {
-	if t == nil {
-		return "nil"
-	}
-
 	h := sha256.New()
-
-	// Include kind
-	h.Write([]byte(fmt.Sprintf("kind:%d", t.Kind)))
-
-	// Include name
-	if t.Name != "" {
-		h.Write([]byte(fmt.Sprintf("name:%s", t.Name)))
-	}
-
-	// Include literal value
-	if t.Kind == types.LiteralType {
-		h.Write([]byte(fmt.Sprintf("val:%v", t.Value)))
-	}
-
-	// For union/intersection, include parts
-	if t.Kind == types.UnionType || t.Kind == types.IntersectionType {
-		for _, part := range t.Types {
-			h.Write([]byte(computeTypeHash(part)))
-		}
-	}
-
-	// For arrays, include element type
-	if t.Kind == types.ArrayType && t.ElementType != nil {
-		h.Write([]byte(computeTypeHash(t.ElementType)))
-	}
-
-	// For tuples, include element types
-	if t.Kind == types.TupleType {
-		for _, part := range t.Types {
-			h.Write([]byte(computeTypeHash(part)))
-		}
-	}
-
-	// For objects, include property names (not values to avoid infinite recursion)
-	if t.Kind == types.ObjectType {
-		for propName := range t.Properties {
-			h.Write([]byte(fmt.Sprintf("prop:%s", propName)))
-		}
-	}
-
-	// For template literals
-	if t.Kind == types.TemplateLiteralType {
-		for _, part := range t.TemplateParts {
-			h.Write([]byte(part))
-		}
-		for _, part := range t.TemplateTypes {
-			h.Write([]byte(computeTypeHash(part)))
-		}
-	}
-
+	writeTypeStructure(h, t, map[*types.Type]bool{})
 	return fmt.Sprintf("%x", h.Sum(nil))[:16]
+}
+
+func writeTypeStructure(w io.Writer, t *types.Type, visiting map[*types.Type]bool) {
+	if t == nil {
+		io.WriteString(w, "nil;")
+		return
+	}
+	fmt.Fprintf(w, "(%d:%q", t.Kind, t.Name)
+	if visiting[t] {
+		// Recursive reference (e.g. interface Node { next: Node }): name is enough to break the cycle.
+		io.WriteString(w, "@cycle)")
+		return
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+
+	fmt.Fprintf(w, "v:%v;ro:%v;fn:%v;opt:%v;tp:%q;", t.Value, t.IsReadonly, t.IsFunction, t.OptionalElements, t.TemplateParts)
+
+	names := make([]string, 0, len(t.Properties))
+	for name := range t.Properties {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Fprintf(w, "p%q:", name)
+		writeTypeStructure(w, t.Properties[name], visiting)
+	}
+
+	for _, list := range [][]*types.Type{t.Types, t.Parameters, t.TypeParameters, t.CallSignatures, t.TemplateTypes} {
+		io.WriteString(w, "[")
+		for _, part := range list {
+			writeTypeStructure(w, part, visiting)
+		}
+		io.WriteString(w, "]")
+	}
+
+	for _, child := range []*types.Type{t.ElementType, t.ReturnType, t.ThisType, t.TypeParameter, t.Constraint,
+		t.MappedType, t.CheckType, t.ExtendsType, t.InferredType, t.TrueType, t.FalseType,
+		t.ObjectType, t.IndexType, t.Default, t.StringIndexType, t.NumberIndexType} {
+		writeTypeStructure(w, child, visiting)
+	}
+	io.WriteString(w, ")")
 }
 
 // Clear clears all caches (useful for testing or memory management)

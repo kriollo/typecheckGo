@@ -156,9 +156,6 @@ func (oll *OptimizedLibLoader) LoadLibFileOptimized(filePath string) error {
 					// In a full implementation we would support merged declarations.
 					if name == "Promise" {
 						if existing, ok := oll.tc.symbolTable.ResolveSymbol(name); ok && existing.Type == symbols.InterfaceSymbol {
-							if debugParserEnabled {
-								fmt.Printf("DEBUG: OptimizedLibLoader skipping var Promise to preserve interface Promise\n")
-							}
 							continue
 						}
 					}
@@ -235,17 +232,11 @@ func (oll *OptimizedLibLoader) LoadLibFileOptimized(filePath string) error {
 				if blockDepth <= 0 && interfaceName != "" {
 					// Skip if this interface already exists with a node (e.g., from loadBuiltinTypes)
 					if existing, ok := oll.tc.symbolTable.ResolveSymbol(interfaceName); ok && existing.Node != nil {
-						if interfaceName == "Promise" && debugParserEnabled {
-							fmt.Printf("DEBUG: OptimizedLibLoader skipping Promise because it already has a node\n")
-						}
 						inInterfaceBlock = false
 						interfaceName = ""
 						continue
 					}
 
-					if interfaceName == "Promise" && debugParserEnabled {
-						fmt.Printf("DEBUG: OptimizedLibLoader defining Promise (overwriting or new)\n")
-					}
 					symbol := oll.tc.symbolTable.DefineSymbol(interfaceName, symbols.InterfaceSymbol, nil, false)
 					symbol.FromDTS = true
 
