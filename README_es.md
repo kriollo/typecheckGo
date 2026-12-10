@@ -1,3 +1,6 @@
+> [!WARNING]
+> **Archivado / sin mantenimiento.** TypeScript 7.1 vuelve a ofrecer una API programática (incluye content mappers para Vue), así que el type checking pasó a versaCompiler sobre el compilador oficial. Este checker hecho a mano no recibirá actualizaciones.
+
 ## Compilar el Binario Go
 
 Antes de publicar o instalar el paquete npm, debes compilar el binario Go para tu plataforma:
