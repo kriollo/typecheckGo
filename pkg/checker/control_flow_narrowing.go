@@ -27,8 +27,19 @@ func (cfn *ControlFlowNarrowing) AnalyzeBlockWithNarrowing(
 	}
 
 	// Apply initial narrowing
-	restore := cfn.tc.typeNarrowing.ApplyNarrowing(initialNarrowing)
-	defer restore()
+	restoreNarrowing := cfn.tc.typeNarrowing.ApplyNarrowing(initialNarrowing)
+	defer restoreNarrowing()
+
+	// AnalyzeBlockWithNarrowing is called with a block whose scope was created
+	// by the binder, but without checkBlockStatement. Enter that scope here so
+	// declarations inside if/else (and other narrowed blocks) are visible.
+	originalScope := cfn.tc.symbolTable.Current
+	if blockScope := cfn.tc.findScopeForNode(block); blockScope != nil {
+		cfn.tc.symbolTable.Current = blockScope
+	}
+	defer func() {
+		cfn.tc.symbolTable.Current = originalScope
+	}()
 
 	// Track if we've seen a definite exit (return/throw)
 	alwaysExits := false
