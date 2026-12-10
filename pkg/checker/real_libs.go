@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"tstypechecker/pkg/ast"
 	"tstypechecker/pkg/symbols"
@@ -88,6 +89,8 @@ func quotedAttribute(line, attribute string) (string, bool) {
 	return "", false
 }
 
+var missingLibWarning sync.Once
+
 // loadRealTypeScriptLibs finds TypeScript's lib directory and loads the
 // requested libraries, recursively following /// <reference lib="..." />.
 func (tc *TypeChecker) loadRealTypeScriptLibs(libs []string) int {
@@ -98,9 +101,11 @@ func (tc *TypeChecker) loadRealTypeScriptLibs(libs []string) int {
 
 	libDir := findRealTypeScriptLibDir(rootDir)
 	if libDir == "" {
-		if debugLibLoadingEnabled {
-			fmt.Fprintf(os.Stderr, "TypeScript lib directory not found (root: %s)\n", rootDir)
-		}
+		// Without lib.*.d.ts, globals like console/Promise/Math are unknown and
+		// every file reports TS2304; say why once instead of failing silently.
+		missingLibWarning.Do(func() {
+			fmt.Fprintf(os.Stderr, "Warning: TypeScript lib directory not found (root: %s). Install 'typescript' in the project or set TYPESCRIPT_LIB_PATH.\n", rootDir)
+		})
 		return 0
 	}
 
