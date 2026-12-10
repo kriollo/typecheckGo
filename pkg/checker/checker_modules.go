@@ -13,8 +13,10 @@ func (tc *TypeChecker) resolveImportedType(symbol *symbols.Symbol) *types.Type {
 		return types.Any
 	}
 
-	// If the symbol already has a resolved type, use it
-	if symbol.ResolvedType != nil {
+	// If the symbol already has a useful resolved type, use it. Some shallow
+	// module scanners store `unknown`; don't let that block inference from the
+	// original declaration node.
+	if symbol.ResolvedType != nil && symbol.ResolvedType.Kind != types.UnknownType {
 		return symbol.ResolvedType
 	}
 
@@ -103,7 +105,19 @@ func (tc *TypeChecker) resolveImportedType(symbol *symbols.Symbol) *types.Type {
 			if decl.TypeAnnotation != nil {
 				resolvedType = tc.convertTypeNode(decl.TypeAnnotation)
 			} else if decl.Init != nil {
-				resolvedType = tc.inferencer.InferType(decl.Init)
+				inferredType := tc.inferencer.InferType(decl.Init)
+				if inferredType == nil {
+					inferredType = types.Any
+				}
+				if inferredType.Kind == types.UnknownType {
+					// Constructing a class is real evidence that this is an
+					// object instance. If its shape cannot be resolved, remain
+					// permissive rather than reporting false `unknown` errors.
+					if _, isNew := decl.Init.(*ast.NewExpression); isNew {
+						inferredType = types.Any
+					}
+				}
+				resolvedType = inferredType
 			}
 		}
 

@@ -102,6 +102,10 @@ func (ti *TypeInferencer) InferType(expr ast.Expression) *Type {
 				if classType.Kind == ObjectType {
 					return classType
 				}
+				// registerClassType stores constructor type: () -> Instance.
+				if classType.Kind == FunctionType && classType.ReturnType != nil {
+					return classType.ReturnType
+				}
 			}
 		}
 
@@ -111,6 +115,8 @@ func (ti *TypeInferencer) InferType(expr ast.Expression) *Type {
 			return constructorType.ReturnType
 		}
 		return Unknown
+	case *ast.NonNullExpression:
+		return removeNullish(ti.InferType(e.Expression))
 	case *ast.AsExpression:
 		// Check for 'as const'
 		if typeRef, ok := e.TypeAnnotation.(*ast.TypeReference); ok && typeRef.Name == "const" {
@@ -140,6 +146,27 @@ func (ti *TypeInferencer) InferType(expr ast.Expression) *Type {
 	default:
 		return Unknown
 	}
+}
+
+func removeNullish(t *Type) *Type {
+	if t == nil {
+		return Unknown
+	}
+	if t.Kind == NullType || t.Kind == UndefinedType {
+		return Never
+	}
+	if t.Kind != UnionType {
+		return t
+	}
+
+	nonNullish := make([]*Type, 0, len(t.Types))
+	for _, member := range t.Types {
+		if member == nil || member.Kind == NullType || member.Kind == UndefinedType {
+			continue
+		}
+		nonNullish = append(nonNullish, member)
+	}
+	return NewUnionType(nonNullish)
 }
 
 // convertToReadonly converts a type to its readonly/literal equivalent for 'as const'

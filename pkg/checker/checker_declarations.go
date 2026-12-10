@@ -801,6 +801,13 @@ func (tc *TypeChecker) checkEnumDeclaration(decl *ast.EnumDeclaration, filename 
 }
 
 func (tc *TypeChecker) checkNamespaceDeclaration(decl *ast.NamespaceDeclaration, filename string) {
+	if decl.Global {
+		for _, stmt := range decl.Body {
+			tc.checkStatement(stmt, filename)
+		}
+		return
+	}
+
 	// Check namespace name is valid
 	if decl.Name != nil && !isValidIdentifier(decl.Name.Name) {
 		tc.addError(filename, decl.Name.Pos().Line, decl.Name.Pos().Column,

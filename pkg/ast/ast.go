@@ -389,6 +389,18 @@ func (a *AsExpression) Pos() Position { return a.Position }
 func (a *AsExpression) End() Position { return a.EndPos }
 func (a *AsExpression) exprNode()     {}
 
+// NonNullExpression represents TypeScript's postfix non-null assertion `expr!`.
+type NonNullExpression struct {
+	Expression Expression
+	Position   Position
+	EndPos     Position
+}
+
+func (n *NonNullExpression) Type() string  { return "NonNullExpression" }
+func (n *NonNullExpression) Pos() Position { return n.Position }
+func (n *NonNullExpression) End() Position { return n.EndPos }
+func (n *NonNullExpression) exprNode()     {}
+
 type ConditionalExpression struct {
 	Test       Expression
 	Consequent Expression
@@ -1050,6 +1062,7 @@ func (t *TypeOperator) typeNode()     {}
 type NamespaceDeclaration struct {
 	Name     *Identifier
 	Body     []Statement
+	Global   bool // `declare global { ... }` augments globals instead of a namespace.
 	Position Position
 	EndPos   Position
 }

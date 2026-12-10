@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -765,22 +766,21 @@ const (
 	colorBold   = "\033[1m"
 )
 
-func reportErrorsJSON(errors []checker.TypeError) {
-	fmt.Println("[")
-	for i, e := range errors {
-		if i > 0 {
-			fmt.Println(",")
-		}
-		fmt.Printf("  {\n")
-		fmt.Printf("    \"file\": %q,\n", e.File)
-		fmt.Printf("    \"line\": %d,\n", e.Line)
-		fmt.Printf("    \"column\": %d,\n", e.Column)
-		fmt.Printf("    \"message\": %q,\n", e.Message)
-		fmt.Printf("    \"code\": %q,\n", e.Code)
-		fmt.Printf("    \"severity\": %q\n", e.Severity)
-		fmt.Printf("  }")
+func renderErrorsJSON(errors []checker.TypeError) (string, error) {
+	rendered, err := json.MarshalIndent(errors, "", "  ")
+	if err != nil {
+		return "", err
 	}
-	fmt.Println("\n]")
+	return string(rendered), nil
+}
+
+func reportErrorsJSON(errors []checker.TypeError) {
+	rendered, err := renderErrorsJSON(errors)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Could not render JSON diagnostics: %v\n", err)
+		return
+	}
+	fmt.Println(rendered)
 }
 
 func reportErrorsTOON(errors []checker.TypeError) {

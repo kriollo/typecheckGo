@@ -331,6 +331,9 @@ func (b *Binder) bindExpression(expr ast.Expression) {
 		// Bind the expression being checked
 		b.bindExpression(e.Expression)
 		return
+	case *ast.NonNullExpression:
+		b.bindExpression(e.Expression)
+		return
 	case *ast.AsExpression:
 		// Bind the expression being asserted
 		b.bindExpression(e.Expression)
@@ -838,6 +841,14 @@ func (b *Binder) bindInterfaceDeclaration(decl *ast.InterfaceDeclaration) {
 }
 
 func (b *Binder) bindNamespaceDeclaration(decl *ast.NamespaceDeclaration) {
+	if decl.Global {
+		// `declare global` contributes symbols to the containing global scope.
+		for _, stmt := range decl.Body {
+			b.bindStatement(stmt)
+		}
+		return
+	}
+
 	// Register the namespace in the symbol table
 	if decl.Name != nil {
 		b.table.DefineSymbol(decl.Name.Name, VariableSymbol, decl, false)

@@ -71,12 +71,12 @@ type CompilerConfig struct {
 
 // TypeError represents a type checking error
 type TypeError struct {
-	File     string
-	Line     int
-	Column   int
-	Message  string
-	Code     string
-	Severity string
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	Message  string `json:"message"`
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
 }
 
 func (e TypeError) Error() string {
@@ -447,6 +447,8 @@ func (tc *TypeChecker) checkExpression(expr ast.Expression, filename string) {
 		return
 	case *ast.SatisfiesExpression:
 		tc.checkSatisfiesExpression(e, filename)
+	case *ast.NonNullExpression:
+		tc.checkExpression(e.Expression, filename)
 	case *ast.AsExpression:
 		// Check the underlying expression
 		tc.checkExpression(e.Expression, filename)
@@ -2147,6 +2149,17 @@ func (tc *TypeChecker) isAssignableToUncached(sourceType, targetType *types.Type
 		return true
 	}
 
+	// Promise<T> instances created by inference (Promise.resolve, async
+	// functions, async arrows) do not carry the full member table. Compare the
+	// promise payload when available; remain permissive when it is absent.
+	if sourceType.Kind == types.ObjectType && targetType.Kind == types.ObjectType &&
+		sourceType.Name == "Promise" && targetType.Name == "Promise" {
+		if len(sourceType.TypeParameters) == 0 || len(targetType.TypeParameters) == 0 {
+			return true
+		}
+		return tc.isAssignableTo(sourceType.TypeParameters[0], targetType.TypeParameters[0])
+	}
+
 	// IntersectionType handling
 
 	// Case 1: Source is IntersectionType (A & B)
@@ -2707,6 +2720,31 @@ func (tc *TypeChecker) checkNewExpression(expr *ast.NewExpression, filename stri
 				}
 			}
 		}
+	}
+}
+
+func keysOfType(typeNode *types.Type) *types.Type {
+	if typeNode == nil {
+		return types.Any
+	}
+
+	switch typeNode.Kind {
+	case types.ObjectType:
+		keys := make([]*types.Type, 0, len(typeNode.Properties))
+		for propertyName := range typeNode.Properties {
+			keys = append(keys, types.NewLiteralType(propertyName))
+		}
+		if len(keys) == 0 && (typeNode.StringIndexType != nil || typeNode.NumberIndexType != nil) {
+			return types.String
+		}
+		return types.NewUnionType(keys)
+	case types.TupleType:
+		// Tuple `keyof` also includes array members; remain permissive until
+		// those inherited keys can be represented completely.
+		return types.Any
+	default:
+		// `keyof` on unresolved/generic types cannot be reduced safely here.
+		return types.Any
 	}
 }
 
@@ -3546,6 +3584,14 @@ func (tc *TypeChecker) convertTypeNode(typeNode ast.TypeNode) *types.Type {
 
 		// If we can't resolve it, return an IndexedAccessType
 		return types.NewIndexedAccessType(objectType, indexType)
+
+	case *ast.TypeOperator:
+		if t.Operator == "keyof" {
+			return keysOfType(tc.convertTypeNode(t.Target))
+		}
+		// Other type operators are intentionally permissive rather than
+		// rejecting syntax the checker can parse.
+		return types.Any
 
 	case *ast.TypeQuery:
 		// Handle typeof expr

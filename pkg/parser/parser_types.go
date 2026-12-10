@@ -379,6 +379,23 @@ func (p *parser) parseDeclareStatement() (ast.Statement, error) {
 	p.advanceString(7)
 	p.skipWhitespaceAndComments()
 
+	// `declare global { ... }` augments existing global declarations.
+	if p.matchKeyword("global") {
+		p.advanceWord()
+		p.skipWhitespaceAndComments()
+		block, err := p.parseBlockStatement()
+		if err != nil {
+			return nil, err
+		}
+		return &ast.NamespaceDeclaration{
+			Name:     &ast.Identifier{Name: "global", Position: startPos, EndPos: p.currentPos()},
+			Body:     block.Body,
+			Global:   true,
+			Position: startPos,
+			EndPos:   p.currentPos(),
+		}, nil
+	}
+
 	// Check if this is a module declaration: declare module 'name' { ... }
 	if p.matchKeyword("module") {
 		p.advanceWord() // consume 'module'

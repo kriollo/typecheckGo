@@ -1572,6 +1572,13 @@ func (p *parser) parseCallExpression() (ast.Expression, error) {
 			continue
 		}
 
+		if p.match("!") && p.peekString(2) != "!=" && p.peekString(3) != "!==" {
+			startPos := left.Pos()
+			p.advance()
+			left = &ast.NonNullExpression{Expression: left, Position: startPos, EndPos: p.currentPos()}
+			continue
+		}
+
 		if p.peekString(3) == "?.[" {
 			// Optional computed member after calls/members: obj.fn()?.[key]
 			startPos := left.Pos()
@@ -1703,6 +1710,14 @@ func (p *parser) parseMemberExpression() (ast.Expression, error) {
 	for iterations < maxParserIterations {
 		iterations++
 		p.skipWhitespaceAndComments()
+
+		if p.match("!") && p.peekString(2) != "!=" && p.peekString(3) != "!==" {
+			// TypeScript postfix non-null assertion, including a!.b and a!().
+			startPos := left.Pos()
+			p.advance()
+			left = &ast.NonNullExpression{Expression: left, Position: startPos, EndPos: p.currentPos()}
+			continue
+		}
 
 		// `fn?.(args)` is an optional call, not an optional property named
 		// `(`. Let parseCallExpression handle it.
@@ -4885,9 +4900,18 @@ func (p *parser) parseTypeAnnotationPrimary() (ast.TypeNode, error) {
 			return nil, err
 		}
 
-		// Return a type reference with "keyof" prefix
-		return &ast.TypeReference{
-			Name:     "keyof " + operand.(*ast.TypeReference).Name,
+		// Keep simple `keyof T` on the existing permissive TypeReference path;
+		// arbitrary operands (especially `keyof typeof X`) need a TypeOperator.
+		if typeRef, ok := operand.(*ast.TypeReference); ok {
+			return &ast.TypeReference{
+				Name:     "keyof " + typeRef.Name,
+				Position: startPos,
+				EndPos:   p.currentPos(),
+			}, nil
+		}
+		return &ast.TypeOperator{
+			Operator: "keyof",
+			Target:   operand,
 			Position: startPos,
 			EndPos:   p.currentPos(),
 		}, nil
@@ -6064,6 +6088,53 @@ func (p *parser) parseObjectTypeLiteral() (ast.TypeNode, error) {
 			optional = true
 			p.advance()
 			p.skipWhitespaceAndComments()
+		}
+
+		// Method shorthand in object types: { method(): void; other(x: number): string }.
+		if p.match("(") {
+			params, err := p.parseCallParameters()
+			if err != nil {
+				return nil, err
+			}
+			p.skipWhitespaceAndComments()
+
+			var returnType ast.TypeNode
+			if p.match(":") {
+				p.advance()
+				p.skipWhitespaceAndComments()
+				returnType, err = p.parseTypeAnnotationFull()
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				returnType = &ast.TypeReference{Name: "any"}
+			}
+
+			paramPtrs := make([]*ast.Parameter, len(params))
+			for i := range params {
+				paramPtrs[i] = &params[i]
+			}
+			funcType := &ast.FunctionType{
+				Params:   paramPtrs,
+				Return:   returnType,
+				Position: memberStart,
+				EndPos:   p.currentPos(),
+			}
+			members = append(members, ast.InterfaceProperty{
+				Key:      key,
+				Value:    funcType,
+				Optional: optional,
+				Readonly: readonly,
+				Position: memberStart,
+				EndPos:   p.currentPos(),
+			})
+
+			p.skipWhitespaceAndComments()
+			if p.match(";") || p.match(",") {
+				p.advance()
+				p.skipWhitespaceAndComments()
+			}
+			continue
 		}
 
 		// Expect colon
